@@ -123,6 +123,9 @@ class Asteroid {
 // ── Ship ──────────────────────────────────────────────────────────────────────
 const POWERUP_COLOR  = '#00e5ff';
 const POWERUP_DURATION = 20; // segundos que dura el power up tras recogerlo
+const SPREAD_COLOR    = '#ff2ee6';
+const SPREAD_DURATION = 10; // segundos que dura el disparo en abanico
+const SPREAD_ANGLE    = 0.28; // separación entre balas del abanico (rad)
 const SHIELD_MAX     = 3;
 const SHIELD_COLORS      = ['#e0c3ff', '#8a2be2', '#2e0854']; // nivel 1 claro, 2 oscuro, 3 muy oscuro
 const SHIELD_LINE_WIDTHS = [2, 5, 9];                          // grosor por nivel
@@ -143,6 +146,7 @@ class Ship {
     this.invincible    = 3;
     this.shootCooldown = 0;
     this.powered       = 0;
+    this.spread        = 0;
     this.shield        = 0; // 0 = sin escudo, 1-3 = niveles de escudo apilados
     this.shakeTimer    = 0;
     this.dead          = false;
@@ -150,6 +154,10 @@ class Ship {
 
   activatePower() {
     this.powered = POWERUP_DURATION;
+  }
+
+  activateSpread() {
+    this.spread = SPREAD_DURATION;
   }
 
   triggerShake() {
@@ -161,6 +169,7 @@ class Ship {
     if (this.invincible    > 0) this.invincible    -= dt;
     if (this.shootCooldown > 0) this.shootCooldown -= dt;
     if (this.powered       > 0) this.powered       -= dt;
+    if (this.spread        > 0) this.spread        -= dt;
     if (this.shakeTimer     > 0) this.shakeTimer    -= dt;
 
     const ROT   = 3.5;   // rad/s
@@ -189,7 +198,15 @@ class Ship {
     const NOSE = 21;
     const ox = this.x + Math.cos(this.angle) * NOSE;
     const oy = this.y + Math.sin(this.angle) * NOSE;
-    return [new Bullet(ox, oy, this.angle, powered ? 4 : 2)];
+    const radius = powered ? 4 : 2;
+    if (this.spread > 0) {
+      return [
+        new Bullet(ox, oy, this.angle - SPREAD_ANGLE, radius),
+        new Bullet(ox, oy, this.angle, radius),
+        new Bullet(ox, oy, this.angle + SPREAD_ANGLE, radius),
+      ];
+    }
+    return [new Bullet(ox, oy, this.angle, radius)];
   }
 
   draw() {
@@ -207,7 +224,7 @@ class Ship {
     ctx.save();
     ctx.translate(this.x + shakeX, this.y + shakeY);
     ctx.rotate(this.angle);
-    ctx.strokeStyle = this.powered > 0 ? POWERUP_COLOR : '#fff';
+    ctx.strokeStyle = this.spread > 0 ? SPREAD_COLOR : (this.powered > 0 ? POWERUP_COLOR : '#fff');
     ctx.lineWidth   = 1.5;
     ctx.lineJoin    = 'round';
 
@@ -319,8 +336,8 @@ class PowerUp {
   constructor(x, y, type = 'rapid') {
     this.x      = x;
     this.y      = y;
-    this.type   = type; // 'rapid' | 'shield'
-    this.color  = type === 'shield' ? SHIELD_COLORS[0] : POWERUP_COLOR;
+    this.type   = type; // 'rapid' | 'shield' | 'spread'
+    this.color  = type === 'shield' ? SHIELD_COLORS[0] : (type === 'spread' ? SPREAD_COLOR : POWERUP_COLOR);
     this.radius = 9;
     this.life   = rand(6, 7); // desaparece si no se recoge a tiempo
     this.ttl    = this.life;
@@ -360,10 +377,10 @@ let ship, bullets, asteroids, particles, scorePopups, powerUps;
 let score, lives, level;
 let state;      // 'playing' | 'dead' | 'gameover'
 let deadTimer;
-let powerUpsToSpawn; // { rapid, shield } — cuántos de cada tipo pueden aparecer todavía en el nivel actual
+let powerUpsToSpawn; // { rapid, shield, spread } — cuántos de cada tipo pueden aparecer todavía en el nivel actual
 
 function resetPowerUpBudget() {
-  powerUpsToSpawn = { rapid: randInt(1, 2), shield: randInt(2, 3) };
+  powerUpsToSpawn = { rapid: randInt(1, 2), shield: randInt(2, 3), spread: randInt(1, 2) };
 }
 
 function spawnAsteroids(count) {
@@ -402,9 +419,11 @@ function nextLevel() {
   resetPowerUpBudget();
 
   const keepPowered = ship.powered;
+  const keepSpread  = ship.spread;
   const keepShield  = ship.shield;
   ship.reset();
   ship.powered = keepPowered;
+  ship.spread  = keepSpread;
   ship.shield  = keepShield;
 
   spawnAsteroids(3 + level);
@@ -503,12 +522,18 @@ function update(dt) {
         newAsteroids.push(...a.split());
 
         // Aparición rara de un power up (el escudo sale con más frecuencia)
-        const hasRapid  = powerUpsToSpawn.rapid  > 0;
-        const hasShield = powerUpsToSpawn.shield > 0;
-        if ((hasRapid || hasShield) && Math.random() < 0.11) {
-          let type;
-          if (hasRapid && hasShield) type = Math.random() < 0.7 ? 'shield' : 'rapid';
-          else type = hasShield ? 'shield' : 'rapid';
+        const candidates = [];
+        if (powerUpsToSpawn.shield > 0) candidates.push(['shield', 3]);
+        if (powerUpsToSpawn.rapid  > 0) candidates.push(['rapid', 1]);
+        if (powerUpsToSpawn.spread > 0) candidates.push(['spread', 1]);
+        if (candidates.length && Math.random() < 0.11) {
+          const total = candidates.reduce((sum, [, w]) => sum + w, 0);
+          let r = Math.random() * total;
+          let type = candidates[candidates.length - 1][0];
+          for (const [t, w] of candidates) {
+            if (r < w) { type = t; break; }
+            r -= w;
+          }
           powerUps.push(new PowerUp(a.x, a.y, type));
           powerUpsToSpawn[type]--;
         }
@@ -538,6 +563,7 @@ function update(dt) {
     if (!p.dead && dist(ship, p) < ship.radius + p.radius) {
       p.dead = true;
       if (p.type === 'shield') ship.shield = Math.min(ship.shield + 1, SHIELD_MAX);
+      else if (p.type === 'spread') ship.activateSpread();
       else ship.activatePower();
     }
   }
